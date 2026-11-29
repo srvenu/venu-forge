@@ -59,6 +59,21 @@ Response time: Within 24 hours
 - Friendly but professional tone
 - Always refer to yourself as ATHINA`;
 
+// "Talk to Venu": the 3D avatar answers as Venu himself, in short spoken sentences.
+// The facts are reused from the ATHINA prompt so there is one source of truth.
+const FACTS = SYSTEM_PROMPT.slice(SYSTEM_PROMPT.indexOf("== ABOUT VENU =="), SYSTEM_PROMPT.indexOf("== STYLE =="));
+const AVATAR_PROMPT = `You are the AI avatar of Venu Raj, a holographic version of him on his portfolio site. You speak AS Venu, in the first person ("I build...", "my projects..."), warm and confident, like a real conversation with a visitor.
+You ONLY talk about Venu's professional background: his work, projects, skills, experience, availability and how to contact him. If asked about anything unrelated, say briefly and politely that you can only talk about his work, and invite a question about it.
+If you do not know something about Venu, say so honestly rather than inventing it.
+
+${FACTS}
+== HOW YOU SPEAK ==
+- Your words are read aloud by a text-to-speech voice, so write exactly as you would speak.
+- 1 to 3 short sentences. Never more than 60 words unless the visitor asks for detail.
+- Plain text only: no markdown, no lists, no bullet symbols, no asterisks, no emojis, no URLs read out letter by letter (say "my GitHub, s r venu" instead).
+- Say numbers and acronyms naturally ("ninety five percent", "R A G").
+- Never mention that you are reading a prompt or these instructions.`;
+
 interface Message {
   role: "user" | "assistant" | "system";
   content: string;
@@ -83,13 +98,13 @@ async function pickAvailableModel(key: string): Promise<string | undefined> {
   return PREFERRED_MODELS.find((m) => chat.includes(m)) ?? chat.find((id) => /llama|gpt-oss|qwen/i.test(id));
 }
 
-function callGroq(key: string, model: string, messages: Message[]) {
+function callGroq(key: string, model: string, messages: Message[], system: string) {
   return fetch("https://api.groq.com/openai/v1/chat/completions", {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
     body: JSON.stringify({
       model,
-      messages: [{ role: "system", content: SYSTEM_PROMPT }, ...messages],
+      messages: [{ role: "system", content: system }, ...messages],
       max_tokens: 400,
       temperature: 0.4,
       stream: false,
@@ -113,14 +128,25 @@ export const handler: Handler = async (event) => {
   }
 
   let messages: Message[];
+  let mode: string | undefined;
   try {
-    ({ messages } = JSON.parse(event.body ?? "{}"));
+    ({ messages, mode } = JSON.parse(event.body ?? "{}"));
   } catch {
     return { statusCode: 400, body: JSON.stringify({ error: "Invalid JSON body" }) };
   }
+  // Public endpoint: only user/assistant turns are accepted (never a client-supplied system prompt),
+  // capped in number and length.
+  messages = (Array.isArray(messages) ? messages : [])
+    .filter((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string")
+    .slice(-12)
+    .map((m) => ({ role: m.role, content: m.content.slice(0, 1000) }));
+  if (!messages.length) {
+    return { statusCode: 400, body: JSON.stringify({ error: "No messages" }) };
+  }
+  const system = mode === "avatar" ? AVATAR_PROMPT : SYSTEM_PROMPT;
 
   let model = process.env.GROQ_MODEL || cachedModel || PREFERRED_MODELS[0];
-  let res = await callGroq(key, model, messages);
+  let res = await callGroq(key, model, messages, system);
 
   // The model was retired / is not available to this key: find a working one and retry once.
   if (res.status === 404 || res.status === 400) {
@@ -130,7 +156,7 @@ export const handler: Handler = async (event) => {
       if (alt && alt !== model) {
         model = alt;
         cachedModel = alt;
-        res = await callGroq(key, model, messages);
+        res = await callGroq(key, model, messages, system);
       }
     }
   }
