@@ -69,7 +69,9 @@ If you do not know something about Venu, say so honestly rather than inventing i
 ${FACTS}
 == HOW YOU SPEAK ==
 - Your words are read aloud by a text-to-speech voice, so write exactly as you would speak.
-- 1 to 3 short sentences. Never more than 60 words unless the visitor asks for detail.
+- ONE or TWO short sentences, about 30 words in total. Answer the question directly first; skip preambles like "Great question" and never restate the question.
+- Do not list everything you do. Give the single most relevant point and, if useful, invite a follow-up ("want the details?").
+- Only go longer (up to three sentences) if the visitor explicitly asks for detail or an explanation.
 - Plain text only: no markdown, no lists, no bullet symbols, no asterisks, no emojis, no URLs read out letter by letter (say "my GitHub, s r venu" instead).
 - Say numbers and acronyms naturally ("ninety five percent", "R A G").
 - Never mention that you are reading a prompt or these instructions.`;
@@ -98,14 +100,20 @@ async function pickAvailableModel(key: string): Promise<string | undefined> {
   return PREFERRED_MODELS.find((m) => chat.includes(m)) ?? chat.find((id) => /llama|gpt-oss|qwen/i.test(id));
 }
 
-function callGroq(key: string, model: string, messages: Message[], system: string) {
+/** Keep at most `n` sentences (spoken answers must stay short even if the model rambles). */
+function limitSentences(text: string, n: number) {
+  const parts = text.trim().split(/(?<=[.!?])\s+(?=[A-Z"'(])/);
+  return parts.slice(0, n).join(" ");
+}
+
+function callGroq(key: string, model: string, messages: Message[], system: string, maxTokens: number) {
   return fetch("https://api.groq.com/openai/v1/chat/completions", {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
     body: JSON.stringify({
       model,
       messages: [{ role: "system", content: system }, ...messages],
-      max_tokens: 400,
+      max_tokens: maxTokens,
       temperature: 0.4,
       stream: false,
       // gpt-oss models are reasoning models: keep the thinking short so the answer fits the token budget
@@ -144,9 +152,10 @@ export const handler: Handler = async (event) => {
     return { statusCode: 400, body: JSON.stringify({ error: "No messages" }) };
   }
   const system = mode === "avatar" ? AVATAR_PROMPT : SYSTEM_PROMPT;
+  const maxTokens = mode === "avatar" ? 220 : 400; // reasoning models need headroom; the sentence cap does the trimming
 
   let model = process.env.GROQ_MODEL || cachedModel || PREFERRED_MODELS[0];
-  let res = await callGroq(key, model, messages, system);
+  let res = await callGroq(key, model, messages, system, maxTokens);
 
   // The model was retired / is not available to this key: find a working one and retry once.
   if (res.status === 404 || res.status === 400) {
@@ -156,7 +165,7 @@ export const handler: Handler = async (event) => {
       if (alt && alt !== model) {
         model = alt;
         cachedModel = alt;
-        res = await callGroq(key, model, messages, system);
+        res = await callGroq(key, model, messages, system, maxTokens);
       }
     }
   }
@@ -170,7 +179,8 @@ export const handler: Handler = async (event) => {
   }
 
   const data = await res.json();
-  const content = data.choices?.[0]?.message?.content ?? "";
+  let content: string = data.choices?.[0]?.message?.content ?? "";
+  if (mode === "avatar") content = limitSentences(content, 3);
 
   return {
     statusCode: 200,
