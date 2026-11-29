@@ -2,6 +2,7 @@ import { motion, useScroll, useSpring } from "framer-motion";
 import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Menu, X } from "lucide-react";
+import { Link } from "react-router-dom";
 
 const navItems = [
   { label: "Home",     href: "#hero" },
@@ -121,6 +122,12 @@ const Navigation = () => {
                   </button>
                 );
               })}
+              <Link
+                to="/experience"
+                className="ml-2 px-4 py-2 text-sm font-medium rounded-lg border border-primary/40 text-primary hover:bg-primary/10 transition-colors"
+              >
+                Meet Venu 3D
+              </Link>
             </div>
 
             {/* CTA + Mobile Toggle */}
