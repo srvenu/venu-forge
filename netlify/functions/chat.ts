@@ -64,6 +64,41 @@ interface Message {
   content: string;
 }
 
+// Groq retires models from time to time. Set GROQ_MODEL in Netlify to pin one; otherwise we try the
+// preferred models in order and, if Groq says a model is gone, pick one that is currently available.
+const PREFERRED_MODELS = [
+  "llama-3.3-70b-versatile",
+  "openai/gpt-oss-20b",
+  "openai/gpt-oss-120b",
+  "llama-3.1-8b-instant",
+];
+let cachedModel: string | undefined;
+
+async function pickAvailableModel(key: string): Promise<string | undefined> {
+  const res = await fetch("https://api.groq.com/openai/v1/models", { headers: { Authorization: `Bearer ${key}` } });
+  if (!res.ok) return undefined;
+  const data = (await res.json()) as { data?: { id: string }[] };
+  const ids = (data.data ?? []).map((m) => m.id);
+  const chat = ids.filter((id) => !/whisper|tts|guard|embed|playai/i.test(id));
+  return PREFERRED_MODELS.find((m) => chat.includes(m)) ?? chat.find((id) => /llama|gpt-oss|qwen/i.test(id));
+}
+
+function callGroq(key: string, model: string, messages: Message[]) {
+  return fetch("https://api.groq.com/openai/v1/chat/completions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+    body: JSON.stringify({
+      model,
+      messages: [{ role: "system", content: SYSTEM_PROMPT }, ...messages],
+      max_tokens: 400,
+      temperature: 0.4,
+      stream: false,
+      // gpt-oss models are reasoning models: keep the thinking short so the answer fits the token budget
+      ...(model.startsWith("openai/gpt-oss") ? { reasoning_effort: "low" } : {}),
+    }),
+  });
+}
+
 export const handler: Handler = async (event) => {
   if (event.httpMethod !== "POST") {
     return { statusCode: 405, body: "Method Not Allowed" };
@@ -84,20 +119,21 @@ export const handler: Handler = async (event) => {
     return { statusCode: 400, body: JSON.stringify({ error: "Invalid JSON body" }) };
   }
 
-  const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${key}`,
-    },
-    body: JSON.stringify({
-      model: "llama-3.1-8b-instant",
-      messages: [{ role: "system", content: SYSTEM_PROMPT }, ...messages],
-      max_tokens: 320,
-      temperature: 0.4,
-      stream: false,
-    }),
-  });
+  let model = process.env.GROQ_MODEL || cachedModel || PREFERRED_MODELS[0];
+  let res = await callGroq(key, model, messages);
+
+  // The model was retired / is not available to this key: find a working one and retry once.
+  if (res.status === 404 || res.status === 400) {
+    const body = await res.clone().text();
+    if (/model_not_found|does not exist|decommissioned/i.test(body)) {
+      const alt = await pickAvailableModel(key);
+      if (alt && alt !== model) {
+        model = alt;
+        cachedModel = alt;
+        res = await callGroq(key, model, messages);
+      }
+    }
+  }
 
   if (!res.ok) {
     const txt = await res.text();
