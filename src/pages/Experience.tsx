@@ -115,7 +115,7 @@ export default function Experience() {
             key={speech.caption}
             initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: speech.speaking ? 1 : 0.55, y: 0 }}
-            className="max-w-xl text-center text-sm md:text-base text-white/85"
+            className="max-w-xl max-h-[30vh] overflow-hidden rounded-2xl bg-black/40 px-4 py-2 text-center text-sm md:text-base text-white/90 backdrop-blur-sm"
           >
             {speech.caption}
           </motion.p>
@@ -124,7 +124,7 @@ export default function Experience() {
           <input
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder="Ask Venu about his work…"
+            placeholder={busy ? "Venu is thinking…" : "Ask Venu about his work…"}
             className="flex-1 bg-transparent outline-none text-sm placeholder:text-white/40"
           />
           <button type="submit" disabled={busy} aria-label="Send" className="text-white/70 hover:text-white disabled:opacity-40">
